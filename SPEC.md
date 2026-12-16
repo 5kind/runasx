@@ -71,7 +71,7 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 
 - 默认**追加**：`gids = 固有gids + 自定义gids`，去重保序。
 - `--replace-groups` 开关：改为**覆盖**固有 gids，仅用自定义 gids。
-- `--groups <spec>`：逗号分隔，接受十进制数字 GID 与组名。组名以 AOSP `private/android_filesystem_config.h` 的 `android_ids[]` 为权威来源（见 `src/aid.h`），未知名报错。
+- `--groups <spec>`：逗号分隔，接受十进制数字 GID 与组名。组名由 bionic 的 AID 名称表解析（`getgrnam()`，其数据源为 AOSP `private/android_filesystem_config.h` 的 `AID_*` 定义；Android 8+ 不再导出 `android_ids[]`），见 `src/aid.h`，未知名报错。
 - 未指定 `--groups` 时仅使用固有 gids。
 
 ### 3.4 SELinux 上下文
@@ -154,7 +154,7 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 
 - 工具链：NDK，`ANDROID_PLATFORM=android-24`，CMake `android.toolchain.cmake`。
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64`。允许动态链接 Android 系统库。
-- **libselinux**：按 ABI 静态编译为 `prebuilt/selinux/<abi>/lib/libselinux.a`，头文件在 `prebuilt/selinux/<abi>/include/`。需包含 Android 扩展 `selinux_android_setcontext`、`setcon`、`getcon`、`freecon`。构建脚本同时从 AOSP `system/core` 交付 `private/android_filesystem_config.h` 至同一 include 目录，作为组名权威来源。
+- **libselinux**：按 ABI 静态编译为 `prebuilt/selinux/<abi>/lib/libselinux.a`，头文件在 `prebuilt/selinux/<abi>/include/`。需包含 Android 扩展 `selinux_android_setcontext`、`setcon`、`getcon`、`freecon`。构建脚本同时从 AOSP `system/core` 交付 `private/android_filesystem_config.h` 至同一 include 目录，供 libselinux 编译期使用；组名解析走 bionic（见 3.3）。
 - **PCRE2**：`libselinux` 的 `seapp_contexts` 正则匹配依赖，由 `scripts/build_libselinux.sh` 编译为静态库并随 `libselinux.a` 一并链接；属构建期底层依赖，不是业务层额外引入的重型依赖。
 - 编译期避免调用 API 24 之后才引入的 bionic 函数。
 

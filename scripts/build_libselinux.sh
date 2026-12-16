@@ -17,12 +17,13 @@ AOSP_BRANCH="${AOSP_BRANCH:-android13-release}"
 SELENIUM="$WORK/selinux"   # external/selinux
 PCRE_SRC="$WORK/pcre"      # external/pcre (PCRE2)
 CORE_SRC="$WORK/system_core" # system/core (provides android_filesystem_config.h)
+BUILD_INC="$WORK/build_inc" # private AOSP headers needed at compile time
 OUT="$ROOT/prebuilt/selinux/$ABI"
 
 TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
 [ -f "$TOOLCHAIN" ] || { echo "找不到 NDK toolchain: $TOOLCHAIN" >&2; exit 1; }
 
-mkdir -p "$WORK" "$OUT/lib" "$OUT/include"
+mkdir -p "$WORK" "$BUILD_INC/private" "$OUT/lib" "$OUT/include"
 
 clone() {
     local dir="$1" url="$2"
@@ -34,8 +35,12 @@ clone "$SELENIUM" https://android.googlesource.com/platform/external/selinux
 clone "$PCRE_SRC" https://android.googlesource.com/platform/external/pcre
 clone "$CORE_SRC" https://android.googlesource.com/platform/system/core
 
+# NDK sysroot lacks AOSP private headers; stage them before compiling libselinux.
+cp -f "$CORE_SRC/libcutils/include/private/android_filesystem_config.h" \
+      "$BUILD_INC/private/android_filesystem_config.h"
+
 # 1) Static PCRE2 (regex matching dependency of libselinux seapp_contexts)
-cmake -S "$PCRE_SRC" -B "$WORK/pcre-build" \
+cmake -Wno-dev -S "$PCRE_SRC" -B "$WORK/pcre-build" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
     -DBUILD_SHARED_LIBS=OFF \
@@ -52,23 +57,26 @@ project(libselinux_static C)
 file(GLOB LIBSELINUX_SOURCES
     "${SEL_SRC}/libselinux/src/*.c"
     "${SEL_SRC}/libselinux/src/android/*.c")
-list(FILTER LIBSELINUX_SOURCES EXCLUDE REGEX "/tests?/|/module/|/utils/")
+# Python/SWIG bindings and helper tools are not part of the native static lib.
+list(FILTER LIBSELINUX_SOURCES EXCLUDE REGEX "/tests?/|/module/|/utils/|/audit2why\\.c$|swig")
 
 add_library(selinux STATIC ${LIBSELINUX_SOURCES})
 target_include_directories(selinux PUBLIC
     "${SEL_SRC}/libselinux/include"
     "${SEL_SRC}/libselinux/src"
     "${SEL_SRC}/libselinux/src/android"
+    "${ANDROID_CONFIG_INC}"
     "${PCRE_INC}")
 target_compile_definitions(selinux PRIVATE _GNU_SOURCE ANDROID)
 target_link_libraries(selinux PUBLIC "${PCRE_LIB}")
 install(TARGETS selinux ARCHIVE DESTINATION lib)
 EOF
 
-cmake -S "$WORK" -B "$WORK/selinux-build" \
+cmake -Wno-dev -S "$WORK" -B "$WORK/selinux-build" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
     -DSEL_SRC="$SELENIUM" \
+    -DANDROID_CONFIG_INC="$BUILD_INC" \
     -DPCRE_INC="$WORK/pcre-install/include" \
     -DPCRE_LIB="$WORK/pcre-install/lib/libpcre2-8.a" \
     -DCMAKE_INSTALL_PREFIX="$OUT"
@@ -77,7 +85,7 @@ cmake --build "$WORK/selinux-build" --target install -- -j"$(nproc 2>/dev/null |
 # 3) Ship headers alongside the library so the project stays self-contained
 mkdir -p "$OUT/include/selinux" "$OUT/include/private"
 cp -f "$SELENIUM/libselinux/include/selinux/"*.h "$OUT/include/selinux/" 2>/dev/null || true
-cp -f "$CORE_SRC/include/private/android_filesystem_config.h" \
+cp -f "$BUILD_INC/private/android_filesystem_config.h" \
       "$OUT/include/private/android_filesystem_config.h"
 
 echo "OK: $OUT/lib/libselinux.a + android_filesystem_config.h ($ABI)"

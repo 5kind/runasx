@@ -48,7 +48,7 @@ jobs:
       - name: Build runasx (${{ matrix.abi }})
         run: |
           set -e
-          cmake -S . -B build/${{ matrix.abi }} \
+          cmake -Wno-dev -S . -B build/${{ matrix.abi }} \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=${{ matrix.abi }} \
             -DANDROID_PLATFORM=android-24 \
