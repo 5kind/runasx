@@ -19,7 +19,7 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 | debuggable 要求 | 必需 | 无 |
 | 目标进程是否需已在运行 | 隐含依赖 | 不需要 |
 | SELinux 域 | `u:r:run-as:s0` | 目标包自身的域（如 `untrusted_app` / `shell`） |
-| 切换机制 | 受限降权 | 等同 zygote：构造 context → setcon → setgroups → setgid → setuid → exec |
+| 切换机制 | 受限降权 | 等同 zygote：setgroups → setresgid → setresuid → setcon → exec |
 | 提权回程 | 无 | 无（单向降权） |
 
 ## 2. 范围
@@ -94,12 +94,12 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 1. 解析 CLI。
 2. 读 packages.list → 解析 appId / dataDir / seinfo / 固有 gids / nativeLibraryDir。
 3. 计算 finalUid / finalGid；合并自定义组。
-4. `selinux_android_setcontext(finalUid, 0, seinfo, pkg)` → 构造并设置目标 context（仍在 root 下完成）。
-5. `getcon()` 取回已设置的目标 context，备用输出。
-6. `setgroups()` 设置补充组。
-7. 尽力丢弃 capability bounding set（`prctl(PR_CAPBSET_DROP, ...)`，best-effort）。
-8. `setresgid(finalUid, finalUid, finalUid)`。
-9. `setresuid(finalUid, finalUid, finalUid)`（此时自动丢失有效 capabilities）。
+4. `setgroups()` 设置补充组（须在 root 身份与完整 capabilities 下完成；先切到 app 域会失去 `CAP_SETGID`）。
+5. 尽力丢弃 capability bounding set（`prctl(PR_CAPBSET_DROP, ...)`，best-effort）。
+6. `setresgid(finalUid, finalUid, finalUid)`。
+7. `setresuid(finalUid, finalUid, finalUid)`（此时自动丢失有效 capabilities）。
+8. `selinux_android_setcontext(finalUid, 0, seinfo, pkg)` → 构造并设置目标 context（对齐 zygote，在 uid/gid 切换后进行；调用者域需具备 `setcon` 权限）。
+9. `getcon()` 取回已设置的目标 context，备用输出。
 10. 配置 exec 环境（第 5 节）→ `execve()`。
 
 不实现任何提权回程。
@@ -146,7 +146,7 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 - 身份构造失败（包名未找到、文件不可读、`--groups` 含未知组名或非法 GID、setcon 失败等）或任一降权步骤失败：stderr 打印
   - 失败步骤与 `strerror`（组解析失败打印具体原因）；
   - 当前身份（id -Z 风格）：`current: uid=.. gid=.. groups=.. context=..`；
-  - 目标身份：`target: uid=.. gid=.. groups=.. context=..`；目标 context 构造失败时打印 `context=<构造失败: 原因>`。
+  - 目标身份：`target: uid=.. gid=.. groups=.. context=..`；目标 context 构造失败时打印 `context=<构造失败: 原因>`；若失败发生在第 4 步 setcon 之前，context 尚未构造，打印 `context=<构造失败>`，其余字段照常输出。
 - 退出码：`1` = 身份构造/降权步骤失败（含组解析失败）；`127` = 命令 exec 失败；`2` = CLI 用法错误（缺参、参数格式错误、未知选项、未给出包名或命令）。
 - 成功默认静默；`-v` 时打印最终身份到 stderr。
 

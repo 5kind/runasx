@@ -456,7 +456,17 @@ int main(int argc, char **argv)
     }
     build_groups(&id, &o);
 
-    /* Build and install the SELinux context while still root. */
+    /* Follow zygote: drop groups and uid/gid before the SELinux transition.
+     * setcon() into the app domain would revoke CAP_SETGID/CAP_SETUID first. */
+    if (setgroups(id.ngroups, id.groups) != 0)
+        die_step("setgroups", errno, &id, 1);
+    drop_cap_bset();
+    if (setresgid(id.gid, id.gid, id.gid) != 0)
+        die_step("setresgid", errno, &id, 1);
+    if (setresuid(id.uid, id.uid, id.uid) != 0)
+        die_step("setresuid", errno, &id, 1);
+
+    /* Set the target context last, as zygote does. */
     if (selinux_android_setcontext(id.uid, 0, id.seinfo, id.pkg) != 0)
         die_step("SELinux 上下文构造", errno, &id, 1);
     {
@@ -468,14 +478,6 @@ int main(int argc, char **argv)
             strncpy(id.context, "<未知>", sizeof(id.context) - 1);
         }
     }
-
-    if (setgroups(id.ngroups, id.groups) != 0)
-        die_step("setgroups", errno, &id, 1);
-    drop_cap_bset();
-    if (setresgid(id.gid, id.gid, id.gid) != 0)
-        die_step("setresgid", errno, &id, 1);
-    if (setresuid(id.uid, id.uid, id.uid) != 0)
-        die_step("setresuid", errno, &id, 1);
 
     if (o.verbose) print_target(stderr, &id);
 
