@@ -20,6 +20,14 @@
 
 #include "aid.h"
 
+/*
+ * AOSP libselinux calls this bionic-private initializer from
+ * selinux_android_setcon(). It is only exported by API 29+ libc, but runasx
+ * targets API 24 and always runs in an already-initialized process, so a
+ * no-op definition keeps the static link self-contained and API-compatible.
+ */
+void __system_properties_init(void) {}
+
 /* libselinux (statically linked, see prebuilt/selinux/<abi>) */
 extern int selinux_android_setcontext(uid_t uid, int isSystemServer,
                                       const char *seinfo, const char *name);
