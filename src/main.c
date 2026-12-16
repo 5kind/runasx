@@ -482,8 +482,11 @@ int main(int argc, char **argv)
     if (o.verbose) print_target(stderr, &id);
 
     setup_env(&id, &o, home, sizeof(home));
+    /* Non-login mode leaves home untouched; use dataDir for shell lookup. */
+    if (!o.login)
+        snprintf(home, sizeof(home), "%s", id.data_dir);
 
-    if (o.login) {
+    if (o.login || !o.cmd) {
         /* Pick the target shell first, then publish it via SHELL to the child. */
         const char *shell = choose_shell(&id, home, shell_buf, sizeof(shell_buf));
         setenv("SHELL", shell, 1);
@@ -492,21 +495,16 @@ int main(int argc, char **argv)
             char arg0[256];
             char *sargv[3];
             base = base ? base + 1 : shell;
-            snprintf(arg0, sizeof(arg0), "-%s", base);
+            snprintf(arg0, sizeof(arg0), "%s%s", o.login ? "-" : "", base);
             sargv[0] = arg0;
-            sargv[1] = (char *)"-l";
+            sargv[1] = o.login ? (char *)"-l" : NULL;
             sargv[2] = NULL;
             execve(shell, sargv, environ);
-            fprintf(stderr, "runasx: 启动登录 shell 失败: %s\n", strerror(errno));
+            fprintf(stderr, "runasx: 启动 shell 失败: %s\n", strerror(errno));
             print_current(stderr);
             print_target(stderr, &id);
             return 127;
         }
-    }
-
-    if (!o.cmd) {
-        usage();
-        return 2;
     }
 
     exe = find_executable(o.cmd[0], &id, exec_path, sizeof(exec_path));

@@ -127,6 +127,7 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 
 - 直接按目标身份 `execve` 命令。
 - `runasx <pkg> <elfname> [args...]` 明确支持：优先直接 `execve` 给定路径/ELF；裸命令名按 `PATH` 搜索；仍找不到时尝试 `<dataDir>/<cmd>`，再失败则清晰报错。
+- 不带 `command`：启动目标包对应的交互式 shell（非登录态，不整理 HOME/PATH，保持当前工作目录）。shell 选择顺序与登录态相同，但以 `dataDir` 代替 `home` 作为查找根；`argv[0] = <shellBasename>`，不附加 `-l`。
 - 保持当前工作目录不变。
 
 **指定登录标志（`-`/`-i`/`-l`）**：
@@ -136,10 +137,10 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
   - `userId != 0` → `/data/user/<userId>/<pkg>`（不存在时回退 `/data/data/<pkg>`）。
 - `chdir` 到 HOME（若存在）；环境变量按以下规则整理：
   - 登录态无条件清除 `LD_PRELOAD`；非登录态只设置必要的运行相关变量，不改动其余继承的环境；
-  - 登录态设置 `HOME`、`SHELL`、`PATH`（含 `<home>/files/usr/bin` 以适配 Termux 类场景）；`SHELL` 取按第 5.2 节顺序选定的目标 shell，并同步写入子进程环境，避免沿用调用者的旧值；
+  - 登录态设置 `HOME`、`SHELL`、`PATH`（含 `<home>/files/usr/bin` 以适配 Termux 类场景）；`SHELL` 取按第 5.2 节顺序选定的目标 shell，启动 shell 时（含非登录态无命令场景）同步写入子进程环境，避免沿用调用者的旧值；
   - `LD_LIBRARY_PATH`：只要 nativeLibraryDir 存在且非空即设置，登录态与非登录态均适用。
 - 带 `command`：在登录环境下 exec 该命令（登录态命令执行）。
-- 不带 `command`：启动目标对应的登录 shell。选择顺序：`$SHELL`（可用则）→ `<home>/files/usr/bin/bash` / `zsh` → `<home>/bin/sh` → `/system/bin/sh`；以 `argv[0] = "-<shellBasename>"` 及 `-l` 启动登录 shell。
+- 不带 `command`：启动目标对应的登录 shell。选择顺序：`$SHELL`（可用则）→ `<home>/files/usr/bin/bash` / `zsh` → `<home>/bin/sh` → `/system/bin/sh`（非登录态无命令时以 `dataDir` 代替 `home`）；以 `argv[0] = "-<shellBasename>"` 及 `-l` 启动登录 shell。
 
 ## 6. 错误处理与输出
 
