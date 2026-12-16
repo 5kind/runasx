@@ -24,4 +24,4 @@ add_library(libselinux_static STATIC IMPORTED GLOBAL)
 set_target_properties(libselinux_static PROPERTIES
     IMPORTED_LOCATION "${SELINUX_ROOT}/lib/libselinux.a")
 # libselinux Android extensions call __android_log_* from liblog.
-target_link_libraries(runasx PRIVATE libselinux_static log)
+target_link_libraries(runasx PRIVATE libselinux_static log c++_static)

@@ -56,23 +56,27 @@ cmake --build "$WORK/pcre-build" --target install -- -j"$(nproc 2>/dev/null || e
 # 2) Static libselinux (including the Android extension android_platform.c)
 cat > "$WORK/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.22)
-project(libselinux_static C)
+project(libselinux_static C CXX)
+set(CMAKE_CXX_STANDARD 11)
 
 file(GLOB LIBSELINUX_SOURCES
     "${SEL_SRC}/libselinux/src/*.c"
     "${SEL_SRC}/libselinux/src/android/*.c")
 # Python/SWIG bindings and helper tools are not part of the native static lib.
 list(FILTER LIBSELINUX_SOURCES EXCLUDE REGEX "/tests?/|/module/|/utils/|/audit2why\\.c$|swig")
+# android_platform.c needs packagelistparser (C++ implementation from system/core).
+list(APPEND LIBSELINUX_SOURCES "${CORE_SRC}/libpackagelistparser/packagelistparser.cpp")
 
 add_library(selinux STATIC ${LIBSELINUX_SOURCES})
 target_include_directories(selinux PUBLIC
     "${SEL_SRC}/libselinux/include"
     "${SEL_SRC}/libselinux/src"
     "${SEL_SRC}/libselinux/src/android"
+    "${CORE_SRC}/libpackagelistparser/include"
     "${ANDROID_CONFIG_INC}"
     "${PCRE_INC}")
-target_compile_definitions(selinux PRIVATE _GNU_SOURCE ANDROID)
-target_link_libraries(selinux PUBLIC "${PCRE_LIB}" log)
+target_compile_definitions(selinux PRIVATE _GNU_SOURCE ANDROID USE_PCRE2 AUDITD_LOG_TAG=1003)
+target_link_libraries(selinux PUBLIC "${PCRE_LIB}" log c++_static)
 install(TARGETS selinux ARCHIVE DESTINATION lib)
 EOF
 
@@ -80,6 +84,7 @@ cmake -Wno-dev -S "$WORK" -B "$WORK/selinux-build" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
     -DSEL_SRC="$SELENIUM" \
+    -DCORE_SRC="$CORE_SRC" \
     -DANDROID_CONFIG_INC="$BUILD_INC" \
     -DPCRE_INC="$WORK/pcre-install/include" \
     -DPCRE_LIB="$WORK/pcre-install/lib/libpcre2-8.a" \
