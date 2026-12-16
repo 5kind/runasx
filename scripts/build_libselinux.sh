@@ -17,7 +17,8 @@ AOSP_BRANCH="${AOSP_BRANCH:-android13-release}"
 SELENIUM="$WORK/selinux"   # external/selinux
 PCRE_SRC="$WORK/pcre"      # external/pcre (PCRE2)
 CORE_SRC="$WORK/system_core" # system/core (provides android_filesystem_config.h)
-BUILD_INC="$WORK/build_inc" # private AOSP headers needed at compile time
+LOG_SRC="$WORK/system_logging" # system/logging (provides log/log.h et al.)
+BUILD_INC="$WORK/build_inc" # AOSP headers missing from the NDK sysroot
 OUT="$ROOT/prebuilt/selinux/$ABI"
 
 TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
@@ -34,10 +35,13 @@ clone() {
 clone "$SELENIUM" https://android.googlesource.com/platform/external/selinux
 clone "$PCRE_SRC" https://android.googlesource.com/platform/external/pcre
 clone "$CORE_SRC" https://android.googlesource.com/platform/system/core
+clone "$LOG_SRC" https://android.googlesource.com/platform/system/logging
 
 # NDK sysroot lacks AOSP private headers; stage them before compiling libselinux.
 cp -f "$CORE_SRC/libcutils/include/private/android_filesystem_config.h" \
       "$BUILD_INC/private/android_filesystem_config.h"
+mkdir -p "$BUILD_INC/log"
+cp -f "$LOG_SRC/liblog/include/log/"*.h "$BUILD_INC/log/"
 
 # 1) Static PCRE2 (regex matching dependency of libselinux seapp_contexts)
 cmake -Wno-dev -S "$PCRE_SRC" -B "$WORK/pcre-build" \
@@ -68,7 +72,7 @@ target_include_directories(selinux PUBLIC
     "${ANDROID_CONFIG_INC}"
     "${PCRE_INC}")
 target_compile_definitions(selinux PRIVATE _GNU_SOURCE ANDROID)
-target_link_libraries(selinux PUBLIC "${PCRE_LIB}")
+target_link_libraries(selinux PUBLIC "${PCRE_LIB}" log)
 install(TARGETS selinux ARCHIVE DESTINATION lib)
 EOF
 
