@@ -154,7 +154,7 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 
 - 工具链：NDK，`ANDROID_PLATFORM=android-24`，CMake `android.toolchain.cmake`。
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64`。允许动态链接 Android 系统库。
-- **libselinux**：按 ABI 静态编译为 `prebuilt/selinux/<abi>/lib/libselinux.a`，头文件在 `prebuilt/selinux/<abi>/include/`。需包含 Android 扩展 `selinux_android_setcontext`、`setcon`、`getcon`、`freecon`。构建脚本同时从 AOSP `system/core` 交付 `private/android_filesystem_config.h` 至同一 include 目录，供 libselinux 编译期使用；组名解析走 bionic（见 3.3）。`android_platform.c` 依赖的 `libpackagelistparser` 以 C++ 源码一并编入，链接 `c++_static`。
+- **libselinux**：按 ABI 静态编译为 `prebuilt/selinux/<abi>/lib/libselinux.a`，头文件在 `prebuilt/selinux/<abi>/include/`。需包含 Android 扩展 `selinux_android_setcontext`、`setcon`、`getcon`、`freecon`。构建脚本同时从 AOSP `system/core` 交付 `private/android_filesystem_config.h` 至同一 include 目录，供 libselinux 编译期使用；组名解析走 bionic（见 3.3）。`android_platform.c` 依赖的 `libpackagelistparser` 以 C++ 源码一并编入，链接 `c++_static`。源码清单与编译宏严格对齐 AOSP `libselinux/Android.bp` 的 android 目标，不编入 legacy backend。
 - **PCRE2**：`libselinux` 的 `seapp_contexts` 正则匹配依赖，由 `scripts/build_libselinux.sh` 编译为静态库并随 `libselinux.a` 一并链接；属构建期底层依赖，不是业务层额外引入的重型依赖。
 - **liblog**：`libselinux` 的 Android 扩展依赖 `log/log.h` 与 `__android_log_*`；构建脚本从 AOSP `system/logging` 暂存头文件，链接期使用 NDK 提供的 `liblog`。
 - 编译期避免调用 API 24 之后才引入的 bionic 函数。
