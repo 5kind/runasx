@@ -5,7 +5,7 @@
 
 ## 0. 设计原则
 
-- 正向约束与反向约束并存时，若一方已足够强、另一方多余，删除冗余的一方。
+- 正向约束与反向约束并存时，若一方已足够强、另一方多余，则删除冗余的一方。
 - 实现细节若可唯一确定应然做法，直接自行决定；仅当存在多种合理取舍时再讨论。
 
 ## 1. 定位
@@ -35,10 +35,9 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 ### 2.2 明确不做
 
 - 不调用 `dumpsys` / PMS binder。
-- 不以 `/proc` 中已存在进程作为权威身份来源；不要求目标 app 正在运行。**本版完全不读 /proc。**
-- 不处理 SELinux policy 放行：假设完全 root、su 域 permissive。
+- 不以 `/proc` 中已存在进程作为权威身份来源；不要求目标 app 正在运行。
+- 本二进制程序不处理 SELinux policy 放行：假设完全 root、su 域 permissive。
 - 不支持“完全不在 `packages.list` 中的任意目录路径”的完整身份还原。
-- 不维护 Magisk policy。
 
 ### 2.3 未来特性（本版不做，仅记录）
 
@@ -115,7 +114,7 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 
 ### 5.1 选项
 
-- `--user <userId>`：Android 用户 ID，默认 0；`finalUid = userId*100000 + appId`（系统 uid 例外见 3.2）。
+- `--user <userId>`：Android 用户 ID，默认 0；`finalUid = userId * 100000 + (appId % 100000)`（系统 uid 例外见 3.2）。
 - `-` / `-i` / `-l`：三者等价，均表示**登录态**。
 - `--groups <spec>`：追加（或配合 `--replace-groups` 覆盖）指定组。
 - `--replace-groups`：把组策略从“追加”改为“覆盖”。
@@ -135,27 +134,28 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 - HOME 设为目标数据目录：
   - `userId == 0` → `/data/data/<pkg>`；
   - `userId != 0` → `/data/user/<userId>/<pkg>`（不存在时回退 `/data/data/<pkg>`）。
-- `chdir` 到 HOME（若存在）；视需要清理/重置关键环境变量：
-  - 清除 `LD_PRELOAD`；
-  - 设置 `HOME`、`SHELL`、`PATH`（含 `<home>/files/usr/bin` 以适配 Termux 类场景）；
-  - `LD_LIBRARY_PATH` 指向 nativeLibraryDir（若已知）。
+- `chdir` 到 HOME（若存在）；环境变量按以下规则整理：
+  - 登录态无条件清除 `LD_PRELOAD`；非登录态只设置必要的运行相关变量，不改动其余继承的环境；
+  - 登录态设置 `HOME`、`SHELL`、`PATH`（含 `<home>/files/usr/bin` 以适配 Termux 类场景）；`SHELL` 取按第 5.2 节顺序选定的目标 shell，并同步写入子进程环境，避免沿用调用者的旧值；
+  - `LD_LIBRARY_PATH`：只要 nativeLibraryDir 存在且非空即设置，登录态与非登录态均适用。
 - 带 `command`：在登录环境下 exec 该命令（登录态命令执行）。
 - 不带 `command`：启动目标对应的登录 shell。选择顺序：`$SHELL`（可用则）→ `<home>/files/usr/bin/bash` / `zsh` → `<home>/bin/sh` → `/system/bin/sh`；以 `argv[0] = "-<shellBasename>"` 及 `-l` 启动登录 shell。
 
 ## 6. 错误处理与输出
 
-- 身份构造失败（包名未找到、文件不可读、组名未知、setcon 失败等）或任一降权步骤失败：stderr 打印
-  - 失败步骤与 `strerror`；
+- 身份构造失败（包名未找到、文件不可读、`--groups` 含未知组名或非法 GID、setcon 失败等）或任一降权步骤失败：stderr 打印
+  - 失败步骤与 `strerror`（组解析失败打印具体原因）；
   - 当前身份（id -Z 风格）：`current: uid=.. gid=.. groups=.. context=..`；
   - 目标身份：`target: uid=.. gid=.. groups=.. context=..`；目标 context 构造失败时打印 `context=<构造失败: 原因>`。
-- 退出码：`1` = 身份构造/降权步骤失败；`127` = 命令 exec 失败；`2` = CLI 用法错误。
+- 退出码：`1` = 身份构造/降权步骤失败（含组解析失败）；`127` = 命令 exec 失败；`2` = CLI 用法错误（缺参、参数格式错误、未知选项、未给出包名或命令）。
 - 成功默认静默；`-v` 时打印最终身份到 stderr。
 
 ## 7. 构建与依赖
 
-- 工具链：NDK，`ANDROID_PLATFORM=android-24`，CMAKE `android.toolchain.cmake`。
+- 工具链：NDK，`ANDROID_PLATFORM=android-24`，CMake `android.toolchain.cmake`。
 - ABI：`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64`。允许动态链接 Android 系统库。
 - **libselinux**：按 ABI 静态编译为 `prebuilt/selinux/<abi>/lib/libselinux.a`，头文件在 `prebuilt/selinux/<abi>/include/`。需包含 Android 扩展 `selinux_android_setcontext`、`setcon`、`getcon`、`freecon`。构建脚本同时从 AOSP `system/core` 交付 `private/android_filesystem_config.h` 至同一 include 目录，作为组名权威来源。
+- **PCRE2**：`libselinux` 的 `seapp_contexts` 正则匹配依赖，由 `scripts/build_libselinux.sh` 编译为静态库并随 `libselinux.a` 一并链接；属构建期底层依赖，不是业务层额外引入的重型依赖。
 - 编译期避免调用 API 24 之后才引入的 bionic 函数。
 
 ## 8. CI / 发布

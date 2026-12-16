@@ -27,7 +27,7 @@ extern int getcon(char **con);
 extern void freecon(char *con);
 
 #define PACKAGES_LIST "/data/system/packages.list"
-/* 与 AOSP android_filesystem_config.h 中的定义一致；头文件缺失时兜底。 */
+/* Keep in sync with AOSP android_filesystem_config.h; fallback if header is absent. */
 #ifndef AID_APP_START
 #define AID_APP_START 10000
 #endif
@@ -111,7 +111,7 @@ static void print_target(FILE *f, const struct identity *id)
                    id->context[0] ? id->context : "<构造失败>");
 }
 
-/* 身份构造失败或降权步骤失败：按 SPEC 第 6 节输出并退出。 */
+/* Identity construction or drop-step failure: report per SPEC section 6 and exit. */
 static void die_step(const char *step, int err, const struct identity *id,
                      int target_ready)
 {
@@ -188,7 +188,14 @@ static int parse_groups_spec(const char *spec, struct opts *o)
         memcpy(name, start, len);
         name[len] = '\0';
         if (is_decimal(name)) {
-            gid = (gid_t)strtoul(name, NULL, 10);
+            unsigned long v;
+            errno = 0;
+            v = strtoul(name, NULL, 10);
+            if (errno || v > (unsigned long)(gid_t)-1) {
+                fprintf(stderr, "runasx: 非法 GID: %s\n", name);
+                return -1;
+            }
+            gid = (gid_t)v;
         } else {
             int found = 0;
             gid = aid_lookup(name, &found);
@@ -203,7 +210,7 @@ static int parse_groups_spec(const char *spec, struct opts *o)
     return o->n_custom_gids > 0 ? 0 : -1;
 }
 
-/* 读 /data/system/packages.list，容错字段变化。 */
+/* Read /data/system/packages.list, tolerating field-count changes. */
 static int read_identity(const char *pkg, int user_id, struct identity *id)
 {
     FILE *fp = fopen(PACKAGES_LIST, "r");
@@ -250,7 +257,7 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
     fclose(fp);
     if (!found) return -1;
 
-    /* 系统共享 uid 不套偏移；普通 app 才按 userId*100000 + appId。 */
+    /* Shared system uid is not offset; regular apps use userId*100000 + appId. */
     if (id->app_id < AID_APP_START)
         id->uid = id->app_id;
     else
@@ -260,21 +267,26 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
     return 0;
 }
 
+/* Append a gid in first-occurrence order, dropping duplicates and overflow. */
+static void append_gid(struct identity *id, gid_t gid)
+{
+    size_t j;
+    if (id->ngroups >= MAX_GROUPS) return;
+    for (j = 0; j < id->ngroups; ++j)
+        if (id->groups[j] == gid) return;
+    id->groups[id->ngroups++] = gid;
+}
+
 static void build_groups(struct identity *id, const struct opts *o)
 {
     size_t i;
     id->ngroups = 0;
     if (!o->replace_groups) {
-        for (i = 0; i < id->n_app_groups && id->ngroups < MAX_GROUPS; ++i)
-            id->groups[id->ngroups++] = id->app_groups[i];
+        for (i = 0; i < id->n_app_groups; ++i)
+            append_gid(id, id->app_groups[i]);
     }
-    for (i = 0; i < o->n_custom_gids && id->ngroups < MAX_GROUPS; ++i) {
-        size_t j;
-        int dup = 0;
-        for (j = 0; j < id->ngroups; ++j)
-            if (id->groups[j] == o->custom_gids[i]) { dup = 1; break; }
-        if (!dup) id->groups[id->ngroups++] = o->custom_gids[i];
-    }
+    for (i = 0; i < o->n_custom_gids; ++i)
+        append_gid(id, o->custom_gids[i]);
 }
 
 static void drop_cap_bset(void)
@@ -323,25 +335,27 @@ static const char *find_executable(const char *cmd, const struct identity *id,
     }
 }
 
+/* Always write the chosen path into out so it survives later setenv() calls. */
 static const char *choose_shell(const struct identity *id, const char *home,
                                 char *out, size_t outsz)
 {
     static const char *suffixes[] = {
-        "files/usr/bin/bash", "files/usr/bin/zsh", "files/bin/bash", "bin/sh"
+        "files/usr/bin/bash", "files/usr/bin/zsh", "bin/sh"
     };
     const char *envsh = getenv("SHELL");
     size_t i;
 
     (void)id;
     if (envsh && envsh[0] == '/' && access(envsh, X_OK) == 0) {
-        strncpy(out, envsh, outsz - 1);
+        snprintf(out, outsz, "%s", envsh);
         return out;
     }
     for (i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
         snprintf(out, outsz, "%s/%s", home, suffixes[i]);
         if (access(out, X_OK) == 0) return out;
     }
-    return "/system/bin/sh";
+    snprintf(out, outsz, "%s", "/system/bin/sh");
+    return out;
 }
 
 static void setup_env(const struct identity *id, const struct opts *o,
@@ -349,6 +363,7 @@ static void setup_env(const struct identity *id, const struct opts *o,
 {
     char path[PATH_MAX];
 
+    /* Native libraries must stay discoverable in both login and non-login modes. */
     if (id->native_lib_dir[0])
         setenv("LD_LIBRARY_PATH", id->native_lib_dir, 1);
     if (!o->login) return;
@@ -370,7 +385,7 @@ static void setup_env(const struct identity *id, const struct opts *o,
              home, home);
     setenv("PATH", path, 1);
     if (chdir(home) != 0) {
-        /* HOME 不存在时保持当前目录，不致命。 */
+        /* Keep the current directory when HOME is absent; not fatal. */
     }
 }
 
@@ -414,11 +429,6 @@ int main(int argc, char **argv)
 
     if (!o.pkg) { usage(); return 2; }
 
-    if (o.groups_spec && parse_groups_spec(o.groups_spec, &o) != 0) {
-        fprintf(stderr, "runasx: --groups 解析失败\n");
-        return 2;
-    }
-
     if (read_identity(o.pkg, o.user_id, &id) != 0) {
         fprintf(stderr,
                 "runasx: 无法构造目标身份: 包 '%s' 未在 %s 中找到或文件不可读\n",
@@ -427,9 +437,18 @@ int main(int argc, char **argv)
         fprintf(stderr, "target: <构造失败>\n");
         return 1;
     }
+
+    /* Group resolution is identity construction, not a CLI usage error (SPEC 6). */
+    if (o.groups_spec && parse_groups_spec(o.groups_spec, &o) != 0) {
+        fprintf(stderr, "runasx: --groups 解析失败\n");
+        print_current(stderr);
+        print_identity(stderr, "target", id.uid, id.gid, NULL, 0,
+                       "<构造失败: 组解析失败>");
+        return 1;
+    }
     build_groups(&id, &o);
 
-    /* 仍为 root 时构造并设置 SELinux 上下文。 */
+    /* Build and install the SELinux context while still root. */
     if (selinux_android_setcontext(id.uid, 0, id.seinfo, id.pkg) != 0)
         die_step("SELinux 上下文构造", errno, &id, 1);
     {
@@ -454,21 +473,25 @@ int main(int argc, char **argv)
 
     setup_env(&id, &o, home, sizeof(home));
 
-    if (o.login && !o.cmd) {
+    if (o.login) {
+        /* Pick the target shell first, then publish it via SHELL to the child. */
         const char *shell = choose_shell(&id, home, shell_buf, sizeof(shell_buf));
-        const char *base = strrchr(shell, '/');
-        char arg0[256];
-        char *sargv[3];
-        base = base ? base + 1 : shell;
-        snprintf(arg0, sizeof(arg0), "-%s", base);
-        sargv[0] = arg0;
-        sargv[1] = (char *)"-l";
-        sargv[2] = NULL;
-        execve(shell, sargv, environ);
-        fprintf(stderr, "runasx: 启动登录 shell 失败: %s\n", strerror(errno));
-        print_current(stderr);
-        print_target(stderr, &id);
-        return 127;
+        setenv("SHELL", shell, 1);
+        if (!o.cmd) {
+            const char *base = strrchr(shell, '/');
+            char arg0[256];
+            char *sargv[3];
+            base = base ? base + 1 : shell;
+            snprintf(arg0, sizeof(arg0), "-%s", base);
+            sargv[0] = arg0;
+            sargv[1] = (char *)"-l";
+            sargv[2] = NULL;
+            execve(shell, sargv, environ);
+            fprintf(stderr, "runasx: 启动登录 shell 失败: %s\n", strerror(errno));
+            print_current(stderr);
+            print_target(stderr, &id);
+            return 127;
+        }
     }
 
     if (!o.cmd) {

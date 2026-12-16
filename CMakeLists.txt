@@ -8,7 +8,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 add_executable(runasx src/main.c)
 
-# libselinux 静态库按 ABI 预构建，见 scripts/build_libselinux.sh。
+# libselinux static library is prebuilt per ABI; see scripts/build_libselinux.sh.
 set(SELINUX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/prebuilt/selinux/${ANDROID_ABI}")
 if(NOT EXISTS "${SELINUX_ROOT}/lib/libselinux.a")
     message(FATAL_ERROR
