@@ -56,6 +56,7 @@ extern void freecon(char *con);
 #endif
 #define MAX_GROUPS 128
 #define MAX_CUSTOM_GROUPS 64
+#define MAX_CUSTOM_ENV 64
 
 struct identity {
     char pkg[256];
@@ -78,17 +79,45 @@ struct opts {
     int login;
     int verbose;
     int replace_groups;
+    int preserve_env;
     const char *groups_spec;
+    const char *home;
+    const char *env_specs[MAX_CUSTOM_ENV];
+    size_t n_env_specs;
     gid_t custom_gids[MAX_CUSTOM_GROUPS];
     size_t n_custom_gids;
     char **cmd;
 };
 
-static void usage(void)
+static void usage(FILE *f)
 {
-    fprintf(stderr,
-        "usage: runasx <package-name> [--user <userId>] [-|-i|-l] "
-        "[--groups <spec>] [--replace-groups] [-v] [--] [command [args...]]\n");
+    fprintf(f,
+        "runasx - 以目标包的真实身份执行命令 (Android API 24+)\n"
+        "\n"
+        "用法:\n"
+        "  runasx [选项] <包名> [-- <命令> [参数...]]\n"
+        "\n"
+        "选项:\n"
+        "  -h, --help              显示本帮助并退出\n"
+        "  -v, --verbose           成功时也打印最终身份到 stderr\n"
+        "  -l, --login             使用登录态环境 (与 -、-i 等价)\n"
+        "  -p, --preserve-environment\n"
+        "                          保留调用者的环境变量，不自动整理 HOME/PATH\n"
+        "      --home DIR         显式设置 HOME\n"
+        "      --env NAME=VALUE   在子进程中设置环境变量 (可重复)\n"
+        "      --user ID          Android 用户 ID，默认 0\n"
+        "      --groups SPEC      追加补充组 (逗号分隔，数字 GID 或组名)\n"
+        "      --replace-groups   用 --groups 覆盖固有组，而非追加\n"
+        "      --                 停止选项解析，其后 token 作为命令与参数\n"
+        "\n"
+        "效果:\n"
+        "  未指定命令：启动目标包对应的 shell；登录态设 HOME/PATH 并以 -l 启动。\n"
+        "  指定命令：以目标 uid/gid/groups/SELinux context 直接 exec。\n"
+        "\n"
+        "示例:\n"
+        "  runasx com.termux id\n"
+        "  runasx -l com.termux\n"
+        "  runasx --home /sdcard --env TMPDIR=/data/local/tmp com.termux sh\n");
 }
 
 static void print_identity(FILE *f, const char *label, uid_t uid, gid_t gid,
@@ -296,11 +325,15 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
     if (id->n_app_groups < MAX_GROUPS)
         id->app_groups[id->n_app_groups++] =
             (gid_t)((long long)user_id * AID_USER_OFFSET + AID_EVERYBODY);
-    if (id->app_id >= AID_APP_START && id->app_id <= AID_APP_END) {
-        if (id->n_app_groups < MAX_GROUPS)
-            id->app_groups[id->n_app_groups++] = (gid_t)(AID_CACHE_GID_START + id->app_id);
-        if (id->n_app_groups < MAX_GROUPS)
-            id->app_groups[id->n_app_groups++] = (gid_t)(AID_SHARED_GID_START + id->app_id);
+    {
+        /* AMS uses appId (uid % 100000), not the full uid from packages.list. */
+        uid_t app_id = id->app_id % AID_USER_OFFSET;
+        if (app_id >= AID_APP_START && app_id <= AID_APP_END) {
+            if (id->n_app_groups < MAX_GROUPS)
+                id->app_groups[id->n_app_groups++] = (gid_t)(AID_CACHE_GID_START + app_id);
+            if (id->n_app_groups < MAX_GROUPS)
+                id->app_groups[id->n_app_groups++] = (gid_t)(AID_SHARED_GID_START + app_id);
+        }
     }
     return 0;
 }
@@ -401,29 +434,58 @@ static void setup_env(const struct identity *id, const struct opts *o,
 {
     char path[PATH_MAX];
 
+    /* home is also used as the shell lookup root, so always resolve it. */
+    if (o->home) {
+        snprintf(home, homesz, "%s", o->home);
+    } else if (o->login) {
+        if (o->user_id == 0)
+            snprintf(home, homesz, "/data/data/%s", id->pkg);
+        else
+            snprintf(home, homesz, "/data/user/%d/%s", o->user_id, id->pkg);
+        if (o->user_id != 0) {
+            struct stat st;
+            if (stat(home, &st) != 0)
+                snprintf(home, homesz, "/data/data/%s", id->pkg);
+        }
+    } else {
+        snprintf(home, homesz, "%s", id->data_dir);
+    }
+
+    if (o->preserve_env) return;
+
     /* Native libraries must stay discoverable in both login and non-login modes. */
     if (id->native_lib_dir[0])
         setenv("LD_LIBRARY_PATH", id->native_lib_dir, 1);
-    if (!o->login) return;
+    if (!o->login && !o->home) return;
 
-    if (o->user_id == 0)
-        snprintf(home, homesz, "/data/data/%s", id->pkg);
-    else
-        snprintf(home, homesz, "/data/user/%d/%s", o->user_id, id->pkg);
-
-    if (o->user_id != 0) {
-        struct stat st;
-        if (stat(home, &st) != 0)
-            snprintf(home, homesz, "/data/data/%s", id->pkg);
-    }
-
-    unsetenv("LD_PRELOAD");
+    if (o->login) unsetenv("LD_PRELOAD");
     setenv("HOME", home, 1);
-    snprintf(path, sizeof(path), "/system/bin:/system/xbin:%s/files/usr/bin:%s/bin",
-             home, home);
-    setenv("PATH", path, 1);
-    if (chdir(home) != 0) {
-        /* Keep the current directory when HOME is absent; not fatal. */
+    if (o->login) {
+        snprintf(path, sizeof(path), "/system/bin:/system/xbin:%s/files/usr/bin:%s/bin",
+                 home, home);
+        setenv("PATH", path, 1);
+        if (chdir(home) != 0) {
+            /* Keep the current directory when HOME is absent; not fatal. */
+        }
+    }
+}
+
+/* Apply explicit --env NAME=VALUE overrides after implicit setup. */
+static void apply_env(const struct opts *o)
+{
+    char name[256];
+    size_t i;
+
+    for (i = 0; i < o->n_env_specs; ++i) {
+        const char *spec = o->env_specs[i];
+        const char *eq = strchr(spec, '=');
+        size_t len;
+        if (!eq) continue;
+        len = (size_t)(eq - spec);
+        if (len == 0 || len >= sizeof(name)) continue;
+        memcpy(name, spec, len);
+        name[len] = '\0';
+        setenv(name, eq + 1, 1);
     }
 }
 
@@ -445,27 +507,49 @@ int main(int argc, char **argv)
         if (parsing && strcmp(a, "--") == 0) { parsing = 0; ++i; continue; }
         if (parsing && strcmp(a, "--user") == 0) {
             if (++i >= argc || parse_user_id(argv[i], &o.user_id) != 0) {
-                usage();
+                usage(stderr);
                 return 2;
             }
             ++i;
             continue;
         }
         if (parsing && strcmp(a, "--groups") == 0) {
-            if (++i >= argc) { usage(); return 2; }
+            if (++i >= argc) { usage(stderr); return 2; }
             o.groups_spec = argv[i++];
             continue;
         }
+        if (parsing && (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0)) {
+            usage(stdout);
+            return 0;
+        }
         if (parsing && strcmp(a, "--replace-groups") == 0) { o.replace_groups = 1; ++i; continue; }
-        if (parsing && strcmp(a, "-v") == 0) { o.verbose = 1; ++i; continue; }
+        if (parsing && (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0)) {
+            o.verbose = 1; ++i; continue;
+        }
+        if (parsing && (strcmp(a, "-p") == 0 || strcmp(a, "--preserve-environment") == 0)) {
+            o.preserve_env = 1; ++i; continue;
+        }
+        if (parsing && strcmp(a, "--home") == 0) {
+            if (++i >= argc) { usage(stderr); return 2; }
+            o.home = argv[i++];
+            continue;
+        }
+        if (parsing && strcmp(a, "--env") == 0) {
+            if (++i >= argc || argv[i][0] == '=' || !strchr(argv[i], '=') ||
+                o.n_env_specs >= MAX_CUSTOM_ENV) { usage(stderr); return 2; }
+            o.env_specs[o.n_env_specs++] = argv[i++];
+            continue;
+        }
         if (parsing && (strcmp(a, "-") == 0 || strcmp(a, "-i") == 0 ||
-                        strcmp(a, "-l") == 0)) { o.login = 1; ++i; continue; }
+                        strcmp(a, "-l") == 0 || strcmp(a, "--login") == 0)) {
+            o.login = 1; ++i; continue;
+        }
         if (!o.pkg) { o.pkg = a; ++i; continue; }
         o.cmd = &argv[i];
         break;
     }
 
-    if (!o.pkg) { usage(); return 2; }
+    if (!o.pkg) { usage(stderr); return 2; }
 
     if (read_identity(o.pkg, o.user_id, &id) != 0) {
         fprintf(stderr,
@@ -512,9 +596,7 @@ int main(int argc, char **argv)
     if (o.verbose) print_target(stderr, &id);
 
     setup_env(&id, &o, home, sizeof(home));
-    /* Non-login mode leaves home untouched; use dataDir for shell lookup. */
-    if (!o.login)
-        snprintf(home, sizeof(home), "%s", id.data_dir);
+    apply_env(&o);
 
     if (o.login || !o.cmd) {
         /* Pick the target shell first, then publish it via SHELL to the child. */

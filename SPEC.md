@@ -72,7 +72,7 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 - 默认**追加**：`gids = 固有gids + 自定义gids`，去重保序。
 - `--replace-groups` 开关：改为**覆盖**固有 gids，仅用自定义 gids。
 - `--groups <spec>`：逗号分隔，接受十进制数字 GID 与组名。组名由 bionic 的 AID 名称表解析（`getgrnam()`，其数据源为 AOSP `private/android_filesystem_config.h` 的 `AID_*` 定义；Android 8+ 不再导出 `android_ids[]`），见 `src/aid.h`，未知名报错。
-- 固有 gids 还包含 AOSP AMS/zygote 按 uid 派生的组：所有包追加 `userId * 100000 + AID_EVERYBODY(9997)`；普通 app（`AID_APP_START..AID_APP_END`）另追加 `AID_CACHE_GID_START(20000) + appId` 与 `AID_SHARED_GID_START(50000) + appId`。系统共享 uid 不派生后两项。
+- 固有 gids 还包含 AOSP AMS/zygote 按 uid 派生的组：所有包追加 `userId * 100000 + AID_EVERYBODY(9997)`；普通 app（`appId = uid % 100000`，范围 `AID_APP_START..AID_APP_END`）另追加 `AID_CACHE_GID_START(20000) + appId` 与 `AID_SHARED_GID_START(50000) + appId`。系统共享 uid 不派生后两项。
 - 未指定 `--groups` 时仅使用固有 gids。
 
 ### 3.4 SELinux 上下文
@@ -116,10 +116,14 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 ### 5.1 选项
 
 - `--user <userId>`：Android 用户 ID，默认 0；`finalUid = userId * 100000 + (appId % 100000)`（系统 uid 例外见 3.2）。
-- `-` / `-i` / `-l`：三者等价，均表示**登录态**。
+- `-` / `-i` / `-l` / `--login`：四者等价，均表示**登录态**。
 - `--groups <spec>`：追加（或配合 `--replace-groups` 覆盖）指定组。
 - `--replace-groups`：把组策略从“追加”改为“覆盖”。
-- `-v`：成功时也打印最终身份（默认成功静默）。
+- `-v` / `--verbose`：成功时也打印最终身份（默认成功静默）。
+- `-h` / `--help`：显示详细用法并退出（退出码 0）。
+- `-p` / `--preserve-environment`：保留调用者环境，跳过隐式 HOME/PATH/LD_PRELOAD/LD_LIBRARY_PATH 整理；显式 `--home`/`--env` 仍生效。
+- `--home <dir>`：显式设置 HOME，覆盖第 5.2 节推导值。
+- `--env NAME=VALUE`：在子进程中设置/覆盖环境变量，可重复；须含 `=`。
 - `--`：停止选项解析，其后 token 强制作为 command。
 
 ### 5.2 执行模式
@@ -139,7 +143,10 @@ runasx <package-name> [--user <userId>] [-|-i|-l] [--groups <spec>] [--replace-g
 - `chdir` 到 HOME（若存在）；环境变量按以下规则整理：
   - 登录态无条件清除 `LD_PRELOAD`；非登录态只设置必要的运行相关变量，不改动其余继承的环境；
   - 登录态设置 `HOME`、`SHELL`、`PATH`（含 `<home>/files/usr/bin` 以适配 Termux 类场景）；`SHELL` 取按第 5.2 节顺序选定的目标 shell，启动 shell 时（含非登录态无命令场景）同步写入子进程环境，避免沿用调用者的旧值；
-  - `LD_LIBRARY_PATH`：只要 nativeLibraryDir 存在且非空即设置，登录态与非登录态均适用。
+  - `LD_LIBRARY_PATH`：只要 nativeLibraryDir 存在且非空即设置，登录态与非登录态均适用；
+  - 显式 `--home` 覆盖默认 HOME 推导；非登录态也会设置 HOME，但不 `chdir`、不改写 PATH；
+  - `--env NAME=VALUE` 在上述隐式整理之后应用，可覆盖任意变量；
+  - `--preserve-environment` 跳过全部隐式环境变量整理（含 `LD_PRELOAD`、`PATH`、`LD_LIBRARY_PATH`），仅保留显式 `--home`/`--env` 的效果。
 - 带 `command`：在登录环境下 exec 该命令（登录态命令执行）。
 - 不带 `command`：启动目标对应的登录 shell。选择顺序：`$SHELL`（可用则）→ `<home>/files/usr/bin/bash` / `zsh` → `<home>/bin/sh` → `/system/bin/sh`（非登录态无命令时以 `dataDir` 代替 `home`）；以 `argv[0] = "-<shellBasename>"` 及 `-l` 启动登录 shell。
 
