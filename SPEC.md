@@ -52,11 +52,11 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 唯一权威来源为本地系统文件，优先 `/data/system/packages.list`（root 可读）。字段随 Android 版本变化，解析器需容错：
 
 ```
-<pkgName> <uid> <debugFlag> <dataDir> <seinfo> [gids(逗号分隔)] [cpuAbi...] [nativeLibraryDir...]
+<pkgName> <uid> <debugFlag> <dataDir> <seinfo> <gids|none> [profileableFromShell] [longVersionCode] [profileable] [installer] [cpuAbi...] [nativeLibraryDir...]
 ```
 
 - 前 5 个字段固定：包名、uid、debug 标志、dataDir、seinfo。
-- 后续字段中：**仅由数字与逗号组成的 token 视为补充组 gids**；以 `/` 开头且含 `/lib/` 的 token 视为 nativeLibraryDir；其余忽略。
+- **紧随 seinfo 的第一个 token** 才是补充组 gids（逗号分隔或 `none`）；其后的纯数字 token 是 profileable/versionCode 等标志，必须忽略，不得当作 gids；以 `/` 开头且含 `/lib/` 的 token 视为 nativeLibraryDir；其余忽略。
 - 目标包不存在或文件不可读 → 构造失败，按第 6 节报错。
 
 ### 3.2 UID / GID 计算
@@ -72,6 +72,7 @@ runasx 是一个用 Android NDK 编写的原生命令行工具，运行在 **And
 - 默认**追加**：`gids = 固有gids + 自定义gids`，去重保序。
 - `--replace-groups` 开关：改为**覆盖**固有 gids，仅用自定义 gids。
 - `--groups <spec>`：逗号分隔，接受十进制数字 GID 与组名。组名由 bionic 的 AID 名称表解析（`getgrnam()`，其数据源为 AOSP `private/android_filesystem_config.h` 的 `AID_*` 定义；Android 8+ 不再导出 `android_ids[]`），见 `src/aid.h`，未知名报错。
+- 固有 gids 还包含 AOSP AMS/zygote 按 uid 派生的组：所有包追加 `userId * 100000 + AID_EVERYBODY(9997)`；普通 app（`AID_APP_START..AID_APP_END`）另追加 `AID_CACHE_GID_START(20000) + appId` 与 `AID_SHARED_GID_START(50000) + appId`。系统共享 uid 不派生后两项。
 - 未指定 `--groups` 时仅使用固有 gids。
 
 ### 3.4 SELinux 上下文

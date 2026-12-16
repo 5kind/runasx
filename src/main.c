@@ -42,6 +42,18 @@ extern void freecon(char *con);
 #ifndef AID_USER_OFFSET
 #define AID_USER_OFFSET 100000
 #endif
+#ifndef AID_APP_END
+#define AID_APP_END 19999
+#endif
+#ifndef AID_EVERYBODY
+#define AID_EVERYBODY 9997
+#endif
+#ifndef AID_CACHE_GID_START
+#define AID_CACHE_GID_START 20000
+#endif
+#ifndef AID_SHARED_GID_START
+#define AID_SHARED_GID_START 50000
+#endif
 #define MAX_GROUPS 128
 #define MAX_CUSTOM_GROUPS 64
 
@@ -233,6 +245,7 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
         char *save = NULL;
         char *name, *uid_s, *dir, *seinfo, *tok;
         long app_id;
+        int gids_seen = 0;
 
         name = strtok_r(line, " \t\r\n", &save);
         if (!name || strcmp(name, pkg) != 0) continue;
@@ -251,10 +264,16 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
         id->app_id = (uid_t)app_id;
 
         while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
-            if (is_gids_token(tok)) {
-                int n = parse_gids_token(tok, id->app_groups,
-                                         MAX_GROUPS - id->n_app_groups);
-                if (n > 0) id->n_app_groups += (size_t)n;
+            if (!gids_seen) {
+                /* Only the field right after seinfo is gids; later numeric
+                 * tokens are profile/version flags, not supplementary groups. */
+                gids_seen = 1;
+                if (strcmp(tok, "none") == 0) continue;
+                if (is_gids_token(tok)) {
+                    int n = parse_gids_token(tok, id->app_groups,
+                                             MAX_GROUPS - id->n_app_groups);
+                    if (n > 0) id->n_app_groups += (size_t)n;
+                }
             } else if (tok[0] == '/' && strstr(tok, "/lib/")) {
                 strncpy(id->native_lib_dir, tok, sizeof(id->native_lib_dir) - 1);
             }
@@ -272,6 +291,17 @@ static int read_identity(const char *pkg, int user_id, struct identity *id)
         id->uid = (uid_t)((long long)user_id * AID_USER_OFFSET +
                           (id->app_id % AID_USER_OFFSET));
     id->gid = id->uid;
+
+    /* Groups zygote/AMS derives from uid in addition to packages.list gids. */
+    if (id->n_app_groups < MAX_GROUPS)
+        id->app_groups[id->n_app_groups++] =
+            (gid_t)((long long)user_id * AID_USER_OFFSET + AID_EVERYBODY);
+    if (id->app_id >= AID_APP_START && id->app_id <= AID_APP_END) {
+        if (id->n_app_groups < MAX_GROUPS)
+            id->app_groups[id->n_app_groups++] = (gid_t)(AID_CACHE_GID_START + id->app_id);
+        if (id->n_app_groups < MAX_GROUPS)
+            id->app_groups[id->n_app_groups++] = (gid_t)(AID_SHARED_GID_START + id->app_id);
+    }
     return 0;
 }
 
