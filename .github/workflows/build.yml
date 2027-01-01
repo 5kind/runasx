@@ -1,0 +1,154 @@
+name: build
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release name for a manual release build (e.g. v1.2.3)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  LOCAL_IMAGE: runasx-build:local
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build builder image
+        run: docker build -f Dockerfile -t "$LOCAL_IMAGE" .
+
+      - name: Build libselinux + four ABIs inside the image
+        run: docker run --rm -v "$PWD":/src -w /src "$LOCAL_IMAGE" bash scripts/container_build.sh
+
+      - name: Show built binaries
+        run: ls -l dist
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: runasx-binaries
+          path: |
+            dist/runasx-arm64-v8a
+            dist/runasx-armeabi-v7a
+            dist/runasx-x86
+            dist/runasx-x86_64
+          if-no-files-found: error
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          set -euo pipefail
+          version=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
+            version="${GITHUB_REF_NAME}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Release channel version: '${version}'"
+
+      - name: Inspect builder image
+        id: image
+        if: steps.meta.outputs.version != ''
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")"
+          short="${image_id#sha256:}"
+          short="${short:0:12}"
+          registry_image="ghcr.io/${GITHUB_REPOSITORY,,}-build"
+          {
+            echo "image_id=${image_id}"
+            echo "short=${short}"
+            echo "registry_image=${registry_image}"
+            echo "hash_tag=sha256-${short}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Full image ID: ${image_id}"
+          echo "Immutable tag: sha256-${short}"
+
+      - name: Push builder image to GHCR
+        id: push
+        if: steps.meta.outputs.version != ''
+        env:
+          REGISTRY_IMAGE: ${{ steps.image.outputs.registry_image }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+          HASH_TAG: ${{ steps.image.outputs.hash_tag }}
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "$LOCAL_IMAGE" "${REGISTRY_IMAGE}:${HASH_TAG}"
+          docker tag "$LOCAL_IMAGE" "${REGISTRY_IMAGE}:latest"
+          docker push "${REGISTRY_IMAGE}:${HASH_TAG}"
+          docker push "${REGISTRY_IMAGE}:latest"
+          repo_digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE_ID" | grep -F "${REGISTRY_IMAGE}@" | head -n1 || true)"
+          if [ -z "$repo_digest" ]; then
+            repo_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE_ID")"
+          fi
+          digest="${repo_digest#*@}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Registry image: ${REGISTRY_IMAGE}"
+          echo "Full image ID: ${IMAGE_ID}"
+          echo "Registry digest: ${digest}"
+          echo "Tags: ${REGISTRY_IMAGE}:${HASH_TAG}, ${REGISTRY_IMAGE}:latest"
+
+      - name: Write release metadata
+        if: steps.meta.outputs.version != ''
+        env:
+          REGISTRY_IMAGE: ${{ steps.image.outputs.registry_image }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+          HASH_TAG: ${{ steps.image.outputs.hash_tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Builder image"
+            echo ""
+            echo "- Image: \`${REGISTRY_IMAGE}\`"
+            echo "- Full image ID: \`${IMAGE_ID}\`"
+            echo "- Registry digest: \`${DIGEST}\`"
+            echo "- Immutable tag: \`${REGISTRY_IMAGE}:${HASH_TAG}\`"
+            echo "- Convenience tag: \`${REGISTRY_IMAGE}:latest\`"
+            echo "- Pull by digest: \`${REGISTRY_IMAGE}@${DIGEST}\`"
+          } > release-notes.md
+          {
+            echo "FULL_IMAGE_ID=${IMAGE_ID}"
+            echo "REGISTRY_DIGEST=${DIGEST}"
+            echo "HASH_TAG=${REGISTRY_IMAGE}:${HASH_TAG}"
+            echo "LATEST_TAG=${REGISTRY_IMAGE}:latest"
+          } > image-metadata.txt
+          cat release-notes.md
+          cat image-metadata.txt
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat image-metadata.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish release
+        if: steps.meta.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets=(dist/runasx-arm64-v8a dist/runasx-armeabi-v7a dist/runasx-x86 dist/runasx-x86_64)
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" "${assets[@]}" --clobber
+            gh release edit "$VERSION" --title "$VERSION" --notes-file release-notes.md
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            gh release create "$VERSION" "${assets[@]}" --title "$VERSION" --notes-file release-notes.md
+          else
+            gh release create "$VERSION" "${assets[@]}" --title "$VERSION" --notes-file release-notes.md --target "$GITHUB_SHA"
+          fi
