@@ -85,18 +85,35 @@ jobs:
           REGISTRY_IMAGE: ${{ steps.image.outputs.registry_image }}
           IMAGE_ID: ${{ steps.image.outputs.image_id }}
           HASH_TAG: ${{ steps.image.outputs.hash_tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
         run: |
           set -euo pipefail
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          fail() {
+            local msg
+            msg="$(printf '%s' "$2" | tr '\r\n' '  ' | cut -c1-1200)"
+            echo "$2" >&2
+            echo "::error title=$1::${msg}"
+            exit 1
+          }
+          login_out="$(printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin 2>&1)" || fail "ghcr-login" "$login_out"
           docker tag "$LOCAL_IMAGE" "${REGISTRY_IMAGE}:${HASH_TAG}"
           docker tag "$LOCAL_IMAGE" "${REGISTRY_IMAGE}:latest"
-          docker push "${REGISTRY_IMAGE}:${HASH_TAG}"
-          docker push "${REGISTRY_IMAGE}:latest"
-          repo_digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE_ID" | grep -F "${REGISTRY_IMAGE}@" | head -n1 || true)"
-          if [ -z "$repo_digest" ]; then
-            repo_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE_ID")"
+          push_out="$(docker push "${REGISTRY_IMAGE}:${HASH_TAG}" 2>&1)" || fail "ghcr-push-hash" "$push_out"
+          echo "$push_out"
+          push_latest_out="$(docker push "${REGISTRY_IMAGE}:latest" 2>&1)" || fail "ghcr-push-latest" "$push_latest_out"
+          echo "$push_latest_out"
+          digest="$(printf '%s\n' "$push_out" "$push_latest_out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n1)"
+          if [ -z "$digest" ]; then
+            repo_digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE_ID" 2>/dev/null | grep -F "${REGISTRY_IMAGE}@" | head -n1 || true)"
+            digest="${repo_digest#*@}"
+            if [ "$digest" = "$repo_digest" ]; then
+              digest=""
+            fi
           fi
-          digest="${repo_digest#*@}"
+          if [ -z "$digest" ]; then
+            fail "ghcr-digest" "unable to determine registry digest; RepoDigests: $(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE_ID" 2>&1 || true)"
+          fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "Registry image: ${REGISTRY_IMAGE}"
           echo "Full image ID: ${IMAGE_ID}"
