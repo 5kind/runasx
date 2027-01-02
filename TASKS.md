@@ -49,7 +49,7 @@
 - [x] **T5.4 登录态矩阵**：HOME 推导/回退、chdir、PATH/SHELL/LD_PRELOAD/LD_LIBRARY_PATH、shell 查找顺序、`argv[0]` 与 `-l`（SPEC §9.5）。
 - [x] **T5.5 非登录态与 `-p`**：HOME 仅 `--home`、LD_LIBRARY_PATH 按需、无命令写 SHELL、`-p` 仅保留 `--home`/`--env`（SPEC §9.5、§9.6）。
 - [x] **T5.6 CLI、退出码与失败路径**：边界示例、`--`、0/1/2/127、CLI 错误无身份行、三态 context、current/target 行齐全（SPEC §9.7、§9.9）。
-- [x] **T5.7 版本与 ABI 矩阵**：覆盖 API 24（如可得）及较新 Android（含 14/15）；覆盖可用 ABI；记录未覆盖项。已测 Android 13（SDK 33）与 Android 14（SDK 34）/ arm64-v8a，含真实 Termux 环境 42 项登录/非登录 shell、命令解析、组策略、CLI 与退出码矩阵，以及跨包身份与运行中进程对照；未覆盖 API 24、Android 15 与 armeabi-v7a/x86/x86_64 运行（无对应设备/模拟器，四 ABI 产物已构建校验）。
+- [x] **T5.7 版本与 ABI 矩阵**：覆盖 API 24（如可得）及较新 Android（含 14/15）；覆盖可用 ABI；记录未覆盖项。已测三台 Android 13（SDK 33）/ Android 14（SDK 34）设备 arm64-v8a，含各 42 项 Termux 环境登录/非登录 shell、命令解析、组策略、CLI 与退出码矩阵，以及跨包身份与运行中进程对照；未覆盖 API 24、Android 15 与 armeabi-v7a/x86/x86_64 运行（无对应设备/模拟器，四 ABI 产物已构建校验）。
 
 ## M6 CI 与发布
 
